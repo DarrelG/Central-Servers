@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
   <title>Server Console</title>
-  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="vendor/xterm.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -90,8 +90,23 @@
     </form>
   </div>
 
-  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
-  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <div class="modal" id="confirmModal" hidden>
+    <div class="dialog" role="alertdialog" aria-labelledby="confirmTitle">
+      <h2 id="confirmTitle"></h2>
+      <p class="confirm-text" id="confirmText"></p>
+      <pre class="fingerprint" id="confirmCode" hidden></pre>
+      <p class="note" id="confirmNote"></p>
+      <div class="row end">
+        <span class="grow"></span>
+        <button type="button" class="ghost" id="confirmCancel">Cancel</button>
+        <button type="button" id="confirmOk">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="api.js"></script>
   <script src="format.js"></script>
   <script src="renderer.js"></script>
 </body>

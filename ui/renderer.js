@@ -29,12 +29,12 @@ new ResizeObserver(() => { try { fit.fit(); } catch { /* hidden */ } }).observe(
 function copySelection() {
   const s = term.getSelection();
   if (!s) return false;
-  navigator.clipboard.writeText(s);
+  api.clipboardWrite(s);
   term.clearSelection();
   return true;
 }
 function pasteClipboard() {
-  navigator.clipboard.readText().then((t) => {
+  api.clipboardRead().then((t) => {
     if (connected && t) term.paste(t); // goes through term.onData -> server
   });
 }
@@ -209,7 +209,15 @@ $('btnPickKey').onclick = async () => { const p = await api.pickKeyFile(); if (p
 $('btnForget').onclick = async () => {
   const host = $('fHost').value.trim();
   if (!host) return;
-  const removed = await api.forgetHost(`${host}:${Number($('fPort').value) || 22}`);
+  const hostId = `${host}:${Number($('fPort').value) || 22}`;
+  const sure = await confirmBox({
+    title: 'Forget saved key',
+    text: `Forget the saved server key for ${hostId}?`,
+    note: 'Only do this if you reinstalled the server or changed its SSH keys. The next connection will ask you to trust a key again.',
+    ok: 'Forget key',
+  });
+  if (!sure) return;
+  const removed = await api.forgetHost(hostId);
   if (!removed) return;
   $('connectError').hidden = false;
   $('connectError').textContent = `Saved key for ${host} removed. You will be asked to trust it again.`;
@@ -266,4 +274,58 @@ api.loadSettings().then(({ profile }) => {
     syncAuth();
   }
   openModal();
+});
+
+// ---------- In-app confirm box (Enter and Esc cancel; trusting must be a click) ----------
+function confirmBox({ title, text, code, note, ok, cancel = 'Cancel', danger = false }) {
+  return new Promise((resolve) => {
+    $('confirmTitle').textContent = title;
+    $('confirmText').textContent = text;
+    $('confirmCode').hidden = !code;
+    $('confirmCode').textContent = code || '';
+    $('confirmNote').textContent = note || '';
+    $('confirmOk').textContent = ok;
+    $('confirmOk').hidden = !ok;
+    $('confirmOk').classList.toggle('danger', danger);
+    $('confirmCancel').textContent = cancel;
+    $('confirmModal').hidden = false;
+    $('confirmCancel').focus();
+    const done = (v) => {
+      $('confirmModal').hidden = true;
+      $('confirmOk').onclick = $('confirmCancel').onclick = null;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(v);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape' || (e.key === 'Enter' && document.activeElement !== $('confirmOk'))) {
+        e.preventDefault(); e.stopPropagation(); done(false);
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    $('confirmOk').onclick = () => done(true);
+    $('confirmCancel').onclick = () => done(false);
+  });
+}
+
+// Server key check, asked by the Rust side while connecting.
+api.onHostKeyPrompt(async (p) => {
+  if (p.kind === 'changed') {
+    await confirmBox({
+      title: 'Host key changed',
+      text: `The server key for ${p.hostId} has changed. Connection refused.`,
+      code: `Saved: ${p.saved}\nNow:   ${p.fingerprint}`,
+      note: 'If you reinstalled the server, use "Forget saved key" and connect again.',
+      ok: '',
+      cancel: 'Close',
+    });
+    return;
+  }
+  const trust = await confirmBox({
+    title: 'New server',
+    text: `First connection to ${p.hostId}. Key fingerprint:`,
+    code: p.fingerprint,
+    note: 'You can compare it on the server with: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub',
+    ok: 'Trust and connect',
+  });
+  api.answerHostKey(trust);
 });
