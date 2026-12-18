@@ -257,7 +257,11 @@ pub fn run() {
                 .background_color(tauri::window::Color(0x0d, 0x11, 0x17, 0xff))
                 .disable_drag_drop_handler()
                 .on_navigation(|url| {
-                    matches!(url.host_str(), Some("localhost") | Some("tauri.localhost"))
+                    // `tauri dev` serves ui/ from its own server on 127.0.0.1;
+                    // allow that only in debug builds.
+                    let dev_host = cfg!(debug_assertions) && url.host_str() == Some("127.0.0.1");
+                    (dev_host
+                        || matches!(url.host_str(), Some("localhost") | Some("tauri.localhost")))
                         && matches!(url.scheme(), "tauri" | "http" | "https")
                 })
                 .build()?;
