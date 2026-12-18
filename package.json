@@ -1,0 +1,43 @@
+{
+  "name": "server-console",
+  "productName": "Server Console",
+  "version": "0.1.0",
+  "description": "Central terminal and live CPU, RAM and GPU monitor for an Ubuntu server, over SSH",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist:win": "electron-builder --win zip portable --x64"
+  },
+  "build": {
+    "appId": "local.serverconsole.app",
+    "files": [
+      "src/**/*",
+      "package.json",
+      "!node_modules/cpu-features/**",
+      "!node_modules/ssh2/lib/protocol/crypto/build/**"
+    ],
+    "win": {
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "artifactName": "ServerConsole-${version}-portable.exe"
+    },
+    "npmRebuild": false,
+    "electronLanguages": [
+      "en-US"
+    ],
+    "compression": "maximum"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "ssh2": "^1.17.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "Darrel"
+}

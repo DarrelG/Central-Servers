@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'" />
+  <title>Server Console</title>
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="dot" id="statusDot"></span><span id="title">Server Console</span></div>
+    <div class="status" id="statusText">Not connected</div>
+    <div class="actions">
+      <button id="btnDisconnect" class="ghost" hidden>Disconnect</button>
+      <button id="btnShowConnect">Connect</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="card" id="cardCpu">
+        <div class="card-head"><span>CPU</span><span class="big" id="cpuPct">–</span></div>
+        <div class="bar"><div class="fill cpu" id="cpuBar"></div></div>
+        <canvas class="spark" id="cpuSpark" width="260" height="44"></canvas>
+        <div class="meta"><span id="cpuTemp">Temp –</span><span id="cpuLoad">Load –</span></div>
+      </section>
+
+      <section class="card" id="cardMem">
+        <div class="card-head"><span>Memory</span><span class="big" id="memPct">–</span></div>
+        <div class="bar"><div class="fill mem" id="memBar"></div></div>
+        <canvas class="spark" id="memSpark" width="260" height="44"></canvas>
+        <div class="meta"><span id="memText">–</span><span id="swapText">Swap –</span></div>
+      </section>
+
+      <section class="card" id="cardGpu">
+        <div class="card-head"><span>GPU</span><span class="big" id="gpuPct">–</span></div>
+        <div class="bar"><div class="fill gpu" id="gpuBar"></div></div>
+        <canvas class="spark" id="gpuSpark" width="260" height="44"></canvas>
+        <div class="meta"><span id="gpuMem">VRAM –</span><span id="gpuTemp">Temp –</span></div>
+        <div class="meta hint" id="gpuHint" hidden>No AMD GPU stats found on this server.</div>
+      </section>
+
+      <section class="card small">
+        <div class="kv"><span>Battery</span><span id="battery">–</span></div>
+        <div class="kv"><span>Uptime</span><span id="uptime">–</span></div>
+        <div class="kv"><span>Cores</span><span id="cores">–</span></div>
+      </section>
+    </aside>
+
+    <section class="terminal-wrap">
+      <div id="terminal"></div>
+      <div class="empty" id="emptyState">
+        <h2>Not connected</h2>
+        <p>Connect to your Ubuntu server to open the terminal and live monitor.</p>
+        <button id="btnEmptyConnect">Connect to server</button>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal" id="connectModal" hidden>
+    <form class="dialog" id="connectForm" autocomplete="off">
+      <h2>Connect to server</h2>
+      <div class="row">
+        <label class="grow">Host or IP<input id="fHost" required placeholder="192.168.1.20 or myserver" /></label>
+        <label class="port">Port<input id="fPort" type="number" min="1" max="65535" value="22" /></label>
+      </div>
+      <label>Username<input id="fUser" required placeholder="ubuntu" /></label>
+      <div class="seg">
+        <label><input type="radio" name="auth" value="password" checked /> Password</label>
+        <label><input type="radio" name="auth" value="key" /> SSH key</label>
+      </div>
+      <div id="authPassword">
+        <label>Password<input id="fPassword" type="password" /></label>
+        <p class="note">The password is used for this session only and is never saved.</p>
+      </div>
+      <div id="authKey" hidden>
+        <label>Private key file
+          <div class="row"><input id="fKeyPath" class="grow" placeholder="C:\Users\you\.ssh\id_ed25519" /><button type="button" id="btnPickKey" class="ghost">Browse</button></div>
+        </label>
+        <label>Key passphrase (if any)<input id="fPassphrase" type="password" /></label>
+      </div>
+      <p class="error" id="connectError" hidden></p>
+      <div class="row end">
+        <button type="button" class="link" id="btnForget">Forget saved key</button>
+        <span class="grow"></span>
+        <button type="button" class="ghost" id="btnCancel">Cancel</button>
+        <button type="submit" id="btnConnect">Connect</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="format.js"></script>
+  <script src="renderer.js"></script>
+</body>
+</html>
