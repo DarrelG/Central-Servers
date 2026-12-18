@@ -1,6 +1,6 @@
 //! Talks to a real SSH server. Skipped unless SC_TEST_HOST is set, e.g.
 //! SC_TEST_HOST=127.0.0.1 SC_TEST_PORT=2222 SC_TEST_USER=u SC_TEST_PASS=p cargo test --test live_ssh -- --nocapture
-use server_console_lib::ssh::{Auth, ConnectOpts, Event, SshSession};
+use central_servers_lib::ssh::{Auth, ConnectOpts, Event, SshSession};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
