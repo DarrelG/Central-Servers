@@ -11,3 +11,7 @@ ui/vendor/
 id_rsa*
 id_ed25519*
 *.log
+
+# Local editor and assistant settings
+.vscode/
+.claude/

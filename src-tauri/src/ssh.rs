@@ -1,10 +1,12 @@
-//! One SSH connection carrying two channels: an interactive shell for the
-//! terminal and an exec channel streaming stats once per second.
+//! One SSH connection carrying an interactive shell for the terminal, an exec
+//! channel streaming stats once per second, and (once the Files app is opened)
+//! an SFTP channel.
 
 use crate::stats::{self, BlockReader, StatsView};
 use russh::client::{self, Handle, Msg};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelWriteHalf, Disconnect};
+use russh_sftp::client::SftpSession;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -50,10 +52,19 @@ impl client::Handler for Client {
     }
 }
 
+/// What a command run with `SshSession::run` printed.
+#[derive(Default, Debug)]
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub status: Option<u32>,
+}
+
 pub struct SshSession {
     handle: Handle<Client>,
     shell: ChannelWriteHalf<Msg>,
     tasks: Vec<JoinHandle<()>>,
+    sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
 }
 
 impl SshSession {
@@ -147,7 +158,7 @@ impl SshSession {
             }
         };
 
-        Ok(Self { handle, shell: shell_tx, tasks: vec![shell_task, stats_task] })
+        Ok(Self { handle, shell: shell_tx, tasks: vec![shell_task, stats_task], sftp: Default::default() })
     }
 
     pub async fn write(&self, data: &[u8]) -> Result<(), String> {
@@ -156,6 +167,52 @@ impl SshSession {
 
     pub async fn resize(&self, cols: u32, rows: u32) -> Result<(), String> {
         self.shell.window_change(cols, rows, 0, 0).await.map_err(|e| e.to_string())
+    }
+
+    /// Runs a command on the server in its own channel, beside the shell.
+    pub async fn exec(&self, command: &str) -> Result<russh::Channel<Msg>, String> {
+        let ch = self.handle.channel_open_session().await.map_err(|e| e.to_string())?;
+        ch.exec(true, command).await.map_err(|e| e.to_string())?;
+        Ok(ch)
+    }
+
+    /// Runs a short command and collects what it printed and its exit code.
+    /// Output past `max_bytes` is cut off.
+    pub async fn run(&self, command: &str, timeout: Duration, max_bytes: usize) -> Result<Output, String> {
+        let mut ch = self.exec(command).await?;
+        let mut out = Output::default();
+        let read = async {
+            while let Some(msg) = ch.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } if out.stdout.len() < max_bytes => out.stdout.extend_from_slice(&data),
+                    ChannelMsg::ExtendedData { data, .. } if out.stderr.len() < 64 * 1024 => out.stderr.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => out.status = Some(exit_status),
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+        };
+        if tokio::time::timeout(timeout, read).await.is_err() {
+            let _ = ch.close().await;
+            return Err("The server took too long to answer.".into());
+        }
+        Ok(out)
+    }
+
+    /// The SFTP session for the Files app, opened on first use and then reused.
+    pub async fn sftp(&self) -> Result<Arc<SftpSession>, String> {
+        let mut slot = self.sftp.lock().await;
+        if let Some(s) = slot.as_ref() {
+            return Ok(s.clone());
+        }
+        let ch = self.handle.channel_open_session().await.map_err(|e| e.to_string())?;
+        ch.request_subsystem(true, "sftp").await.map_err(|e| e.to_string())?;
+        let sftp = SftpSession::new(ch.into_stream())
+            .await
+            .map_err(|e| format!("The server does not offer SFTP: {e}"))?;
+        let sftp = Arc::new(sftp);
+        *slot = Some(sftp.clone());
+        Ok(sftp)
     }
 
     pub async fn disconnect(&self) {

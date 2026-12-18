@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Server Console",
+  "productName": "Central Servers",
   "version": "0.2.0",
   "identifier": "local.serverconsole.desktop",
   "build": {

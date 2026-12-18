@@ -8,6 +8,7 @@ for (const f of [
   '@xterm/xterm/lib/xterm.js',
   '@xterm/xterm/css/xterm.css',
   '@xterm/addon-fit/lib/addon-fit.js',
+  '@xterm/addon-serialize/lib/addon-serialize.js',
 ]) {
   fs.copyFileSync(path.join(root, 'node_modules', f), path.join(out, path.basename(f)));
 }
