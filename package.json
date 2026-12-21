@@ -1,7 +1,7 @@
 {
   "name": "central-servers",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Central terminal and live CPU, RAM and GPU monitor for an Ubuntu server, over SSH",
   "author": "Darrel",
   "license": "MIT",
