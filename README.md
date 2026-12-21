@@ -31,8 +31,15 @@ For the application, you can download it below
 
 [All versions](https://github.com/DarrelG/Central-Servers/releases)
 
-## Dev Notes
+## Code signing policy
 
-Central Servers v 2.0.0 will bring GUI to the game!
-I will make the app feels like using Dekstop!
-Also, run in Rust!!!!
+The Windows downloads are not signed yet, so Windows may show a warning when you
+open the installer. We are applying for free code signing provided by
+[SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers, reviewers and approvers: [DarrelG](https://github.com/DarrelG)
+- Builds: made from this repository by [GitHub Actions](.github/workflows/build.yml)
+- Privacy: this program will not transfer any information to other networked
+  systems unless specifically requested by the user or the person installing or
+  operating it.
