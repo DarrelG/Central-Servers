@@ -32,6 +32,12 @@
     fsDelete: (id, dir, name) => invoke('fs_delete', { id, dir, name }),
     fsDownload: (id, path) => invoke('fs_download', { id, path }),
     fsUploadPick: () => invoke('fs_upload_pick'),
+    // Files copied in Windows Explorer: names only, and a token for fsUpload.
+    fsPastePick: () => invoke('fs_paste_pick'),
+    // Copies a file or folder of the server to this PC's clipboard, for
+    // Windows Explorer. Returns { files, skipped }, or null when stopped.
+    fsCopy: (id, path) => invoke('fs_copy', { id, path }),
+    fsCopyStop: (id) => invoke('fs_copy_stop', { id }),
     fsUpload: (id, token, dir, overwrite) => invoke('fs_upload', { id, token, dir, overwrite }),
     onProgress: on('fs-progress'), // { id, name, done, total }
     // File index on this PC: search never touches the server.
@@ -49,6 +55,15 @@
     dockerPrune: (id, kind, more) => invoke('docker_prune', { id, kind, more }),
     // Ports app: open ports with owner, reach and connection count.
     portsList: (id) => invoke('ports_list', { id }),
+  // Logs app: the last lines of one log (system, errors, logins or kernel).
+  logsRead: (id, kind) => invoke('logs_read', { id, kind }),
+  // Docker: start / stop / restart one container, and what it printed.
+  dockerAct: (id, action, container) => invoke('docker_act', { id, action, container }),
+  dockerLogs: (id, container) => invoke('docker_logs', { id, container }),
+  // Monitor: busiest programs and disk space.
+  sysOverview: (id) => invoke('sys_overview', { id }),
+  // Ports: can this PC reach a port of the server?
+  portReach: (id, port) => invoke('port_reach', { id, port }),
     // Windows: panes can be dragged out into windows of their own.
     isMainWindow: label === 'main',
     paneId: () => invoke('pane_id'),

@@ -1,5 +1,5 @@
 'use strict';
-/* global api */
+/* global api, ColumnWidths, Sorter, sortHeader */
 // The Ports app: which ports are open on one pane's server, which program or
 // Docker container owns each, who can reach it, and how many are connected.
 // PortsApp(pane, host) fills `host` and returns { show, hide, reset }.
@@ -44,8 +44,12 @@ function PortsApp(pane, host) {
     visible: false, timer: 0, loading: false, again: false,
     report: null, error: null, updated: 0,
     showLocal: localStorage.getItem('sc.portsLocal') !== '0',
+    tested: {}, // port -> 'testing' | 'open' | 'closed': can this PC reach it?
   };
   q('.pt-local').checked = st.showLocal;
+  const widths = ColumnWidths(q('table'), () => 'ports');
+  const sorter = Sorter('ports', 'Port');
+  const markSort = sortHeader(q('thead'), () => sorter, (th) => th.dataset.col || '', () => render());
 
   async function refresh() {
     if (!pane.connected) return;
@@ -96,11 +100,22 @@ function PortsApp(pane, host) {
   }
 
   function render() {
+    widths.apply();
+    markSort();
     q('.dk-msg').hidden = true;
     const all = st.report ? st.report.ports : [];
     const f = q('.dk-filter').value.trim().toLowerCase();
-    const list = all.filter((p) => (st.showLocal || p.public)
+    let list = all.filter((p) => (st.showLocal || p.public)
       && (!f || [p.port, p.proto, WELL_KNOWN[p.port], ownerText(p), ...p.addresses].some((x) => String(x || '').toLowerCase().includes(f))));
+    const program = (p) => { const x = p.processes.find((y) => !(p.container && y.name === 'docker-proxy')); return p.container || (x && (x.app || x.name)); };
+    list = sorter.order(list, {
+      Port: (p) => p.port,
+      'Used for': (p) => WELL_KNOWN[p.port],
+      Program: program,
+      'Reachable from': (p) => (p.public ? 'Network' : 'This server only'),
+      'Listening on': (p) => p.addresses.map(addrLabel).join(', '),
+      'Connected now': (p) => (p.proto === 'tcp' ? p.connections : null),
+    });
 
     const open = all.filter((p) => p.public).length;
     const conns = all.reduce((n, p) => n + p.connections, 0);
@@ -161,7 +176,17 @@ function PortsApp(pane, host) {
         owner.append(c);
       }
 
-      const reach = el('span', p.public ? 'pt-reach pub' : 'pt-reach', p.public ? 'Network' : 'This server only');
+      const reach = el('div', 'pt-reachbox');
+      reach.append(el('span', p.public ? 'pt-reach pub' : 'pt-reach', p.public ? 'Network' : 'This server only'));
+      // Network ports: try to connect from this PC (firewalls in between show here).
+      if (p.public && p.proto === 'tcp') {
+        const t = st.tested[p.port];
+        const b = el('button', `pt-test ${t || ''}`, t === 'testing' ? 'Testing…' : t === 'open' ? 'Reachable from this PC' : t === 'closed' ? 'Blocked from this PC' : 'Test from this PC');
+        b.dataset.port = p.port;
+        b.title = t === 'closed' ? 'This PC could not connect: a firewall may be in the way, or the program only accepts some addresses. Click to try again.'
+          : 'Try to connect to this port from this PC. Nothing is sent once connected.';
+        reach.append(b);
+      }
       const conn = p.proto !== 'tcp' ? '' : p.connections
         ? `${p.connections}${p.clients > 1 || p.connections > 1 ? ` from ${p.clients} ${p.clients === 1 ? 'address' : 'addresses'}` : ''}`
         : '0';
@@ -194,6 +219,17 @@ function PortsApp(pane, host) {
   }
 
   q('[data-act=refresh]').onclick = () => refresh().then(schedule);
+  tbody.addEventListener('click', async (e) => {
+    const b = e.target.closest('.pt-test');
+    if (!b || st.tested[b.dataset.port] === 'testing') return;
+    const port = Number(b.dataset.port);
+    st.tested[port] = 'testing';
+    render();
+    let ok = false;
+    try { ok = await api.portReach(pane.id, port); } catch { ok = false; }
+    st.tested[port] = ok ? 'open' : 'closed';
+    render();
+  });
   q('.pt-local').onchange = () => {
     st.showLocal = q('.pt-local').checked;
     localStorage.setItem('sc.portsLocal', st.showLocal ? '1' : '0');
@@ -209,10 +245,10 @@ function PortsApp(pane, host) {
   render();
 
   return {
-    show() { st.visible = true; refresh().then(schedule); },
+    show() { st.visible = true; widths.apply(); refresh().then(schedule); },
     hide() { st.visible = false; clearTimeout(st.timer); },
     reset() {
-      Object.assign(st, { report: null, error: null, updated: 0 });
+      Object.assign(st, { report: null, error: null, updated: 0, tested: {} });
       render();
       if (st.visible) refresh().then(schedule);
     },

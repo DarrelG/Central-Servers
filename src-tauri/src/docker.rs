@@ -116,9 +116,65 @@ pub async fn list(session: &SshSession, kind: &str) -> Result<Vec<Value>, String
     Ok(parse_lines(&out.stdout))
 }
 
+/// A container ID as `docker ps --no-trunc` gives it: 12 to 64 hex digits.
+/// Nothing else is ever put into a command.
+pub fn valid_id(id: &str) -> bool {
+    (12..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// Start, stop or restart one container: a fixed command with a checked ID.
+pub fn action_command(action: &str, id: &str) -> Option<String> {
+    if !valid_id(id) {
+        return None;
+    }
+    match action {
+        "start" | "stop" | "restart" => Some(format!("docker {action} {id}")),
+        _ => None,
+    }
+}
+
+/// The last lines a container printed, with times.
+pub fn logs_command(id: &str) -> Option<String> {
+    valid_id(id).then(|| format!("docker logs --tail 300 --timestamps {id} 2>&1"))
+}
+
+pub async fn act(session: &SshSession, action: &str, id: &str) -> Result<(), String> {
+    let cmd = action_command(action, id).ok_or("Unknown action.")?;
+    // Stopping waits up to 10 s for the program to finish by itself.
+    let out = session.run(&cmd, Duration::from_secs(60), 1 << 20).await?;
+    if out.status != Some(0) {
+        return Err(explain_error(&String::from_utf8_lossy(&out.stderr), out.status));
+    }
+    Ok(())
+}
+
+pub async fn logs(session: &SshSession, id: &str) -> Result<String, String> {
+    let cmd = logs_command(id).ok_or("Unknown container.")?;
+    let out = session.run(&cmd, Duration::from_secs(20), 2 << 20).await?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status != Some(0) && text.trim().is_empty() {
+        return Err(explain_error(&String::from_utf8_lossy(&out.stderr), out.status));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_actions_are_fixed() {
+        let id = "3f4e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081";
+        assert_eq!(action_command("restart", id).unwrap(), format!("docker restart {id}"));
+        assert_eq!(action_command("stop", "3f4e5a6b7c8d").unwrap(), "docker stop 3f4e5a6b7c8d");
+        assert!(action_command("rm", id).is_none());
+        assert!(action_command("start", "web; rm -rf /").is_none());
+        assert!(action_command("start", "my-container").is_none());
+        assert!(action_command("start", "3F4E5A6B7C8D").is_none());
+        assert!(action_command("start", "abc").is_none());
+        assert_eq!(logs_command(id).unwrap(), format!("docker logs --tail 300 --timestamps {id} 2>&1"));
+        assert!(logs_command("$(reboot)").is_none());
+    }
 
     #[test]
     fn only_known_lists() {

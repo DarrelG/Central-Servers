@@ -1,6 +1,7 @@
 //! Tauri side of Central Servers: commands the window calls, and events it listens to.
 
 pub mod docker;
+pub mod logs;
 pub mod ports;
 pub mod secrets;
 pub mod files;
@@ -8,6 +9,7 @@ pub mod index;
 pub mod settings;
 pub mod ssh;
 pub mod stats;
+pub mod sysinfo;
 
 use settings::{Profile, Store};
 use ssh::{Auth, ConnectOpts, Event, SshSession};
@@ -36,6 +38,10 @@ struct AppState {
     /// Stop flags for running scans, by pane id.
     scans: std::sync::Mutex<HashMap<u32, Arc<AtomicBool>>>,
     next_upload: std::sync::atomic::AtomicU32,
+    /// Stop flags for running copies to this PC, by pane id.
+    copies: std::sync::Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    /// Folders holding what was copied from servers, oldest first.
+    clips: std::sync::Mutex<Vec<PathBuf>>,
     /// Pane ids are unique across all windows, so a pane can move between them.
     next_pane: std::sync::atomic::AtomicU32,
     next_window: std::sync::atomic::AtomicU32,
@@ -458,6 +464,7 @@ async fn ssh_disconnect(state: State<'_, AppState>, id: u32) -> Result<bool, ()>
 async fn drop_pane(state: &AppState, id: u32) {
     state.owners.lock().unwrap().remove(&id);
     stop_scan(state, id);
+    stop_copy(state, id);
     close_index(state, id).await;
     let session = state.sessions.lock().await.remove(&id);
     if let Some(s) = session {
@@ -917,6 +924,41 @@ async fn docker_prune(state: State<'_, AppState>, id: u32, kind: String, more: b
     docker::prune(&session, &kind, more).await
 }
 
+/// Starts, stops or restarts one container (fixed commands, checked ID).
+#[tauri::command]
+async fn docker_act(state: State<'_, AppState>, id: u32, action: String, container: String) -> Result<(), String> {
+    let session = state.sessions.lock().await.get(&id).cloned().ok_or("Not connected.")?;
+    docker::act(&session, &action, &container).await
+}
+
+/// The last lines one container printed.
+#[tauri::command]
+async fn docker_logs(state: State<'_, AppState>, id: u32, container: String) -> Result<String, String> {
+    let session = state.sessions.lock().await.get(&id).cloned().ok_or("Not connected.")?;
+    docker::logs(&session, &container).await
+}
+
+/// The Ports app: can this PC reach one port of the pane's server?
+#[tauri::command]
+async fn port_reach(state: State<'_, AppState>, id: u32, port: u16) -> Result<bool, String> {
+    let session = state.sessions.lock().await.get(&id).cloned().ok_or("Not connected.")?;
+    session.reach(port).await
+}
+
+/// The Monitor app: busiest programs and disk space (one fixed command).
+#[tauri::command]
+async fn sys_overview(state: State<'_, AppState>, id: u32) -> Result<sysinfo::Overview, String> {
+    let session = state.sessions.lock().await.get(&id).cloned().ok_or("Not connected.")?;
+    sysinfo::read(&session).await
+}
+
+/// The Logs app: the last lines of one of the server's logs (a fixed command).
+#[tauri::command]
+async fn logs_read(state: State<'_, AppState>, id: u32, kind: String) -> Result<logs::Report, String> {
+    let session = state.sessions.lock().await.get(&id).cloned().ok_or("Not connected.")?;
+    logs::read(&session, &kind).await
+}
+
 /// The Ports app: open ports, who owns them, and their connections.
 #[tauri::command]
 async fn ports_list(state: State<'_, AppState>, id: u32) -> Result<ports::Report, String> {
@@ -986,6 +1028,111 @@ async fn fs_download(app: AppHandle, state: State<'_, AppState>, id: u32, path: 
     Ok(local.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
+// ---------- Copy from the server, paste on this PC ----------
+//
+// Windows Explorer pastes files that are on this PC, so a copy is first
+// brought into a folder of the app's own cache, then put on the clipboard.
+
+fn clips_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_cache_dir().ok().map(|d| d.join("clipboard"))
+}
+
+/// Deletes copies that are no longer needed, except what the clipboard still
+/// holds. When starting: those left behind over a day ago (another running
+/// copy of the app may be using newer ones). When closing: this run's own.
+fn tidy_clips(app: &AppHandle, closing: bool) {
+    let Some(entries) = clips_dir(app).and_then(|d| std::fs::read_dir(d).ok()) else { return };
+    let held: Vec<PathBuf> = with_clipboard(&app.state::<AppState>(), |c| c.get().file_list().ok()).unwrap_or_default();
+    let mine = format!("{}-", std::process::id());
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if held.iter().any(|p| p.components().any(|c| c.as_os_str() == name)) {
+            continue;
+        }
+        let old = || {
+            let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            age.is_some_and(|a| a.as_secs() > 24 * 3600)
+        };
+        if if closing { name.to_string_lossy().starts_with(&mine) } else { old() } {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+fn stop_copy(state: &AppState, id: u32) {
+    if let Some(stop) = state.copies.lock().unwrap().get(&id) {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[derive(Serialize)]
+struct CopyResult {
+    files: u32,
+    skipped: u32,
+}
+
+/// Copies a file or folder of the server so it can be pasted in Windows
+/// Explorer (or Finder, or a Linux file manager). None if stopped.
+/// The window never learns where the copy is on this PC.
+#[tauri::command]
+async fn fs_copy(app: AppHandle, state: State<'_, AppState>, id: u32, path: String) -> Result<Option<CopyResult>, String> {
+    let sftp = sftp_for(&state, id).await?;
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut copies = state.copies.lock().unwrap();
+        if copies.contains_key(&id) {
+            return Err("Another copy is still running.".into());
+        }
+        copies.insert(id, stop.clone());
+    }
+    let result = copy_to_clipboard(&app, &state, id, &sftp, &path, &stop).await;
+    state.copies.lock().unwrap().remove(&id);
+    match result {
+        Ok(r) => Ok(Some(r)),
+        Err(e) if e == files::STOPPED => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+async fn copy_to_clipboard(
+    app: &AppHandle,
+    state: &AppState,
+    id: u32,
+    sftp: &SftpSession,
+    path: &str,
+    stop: &AtomicBool,
+) -> Result<CopyResult, String> {
+    let n = state.next_upload.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let dir = clips_dir(app).ok_or("No folder for copies on this PC.")?.join(format!("{}-{now}-{n}", std::process::id()));
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("Cannot save on this PC: {e}"))?;
+    let result = files::copy_down(sftp, path, &dir, stop, progress_sink(app, id)).await.and_then(|c| {
+        with_clipboard(state, |b| b.set().file_list(&[&c.path]).ok())
+            .map(|()| CopyResult { files: c.files, skipped: c.skipped })
+            .ok_or_else(|| "The clipboard is busy. Please copy again.".to_string())
+    });
+    if result.is_err() {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return result;
+    }
+    // The one before stays too: it may still be being pasted.
+    let gone: Vec<PathBuf> = {
+        let mut clips = state.clips.lock().unwrap();
+        clips.push(dir);
+        let extra = clips.len().saturating_sub(2);
+        clips.drain(..extra).collect()
+    };
+    for d in gone {
+        let _ = tokio::fs::remove_dir_all(d).await;
+    }
+    result
+}
+
+#[tauri::command]
+fn fs_copy_stop(state: State<'_, AppState>, id: u32) {
+    stop_copy(&state, id);
+}
+
 #[derive(Serialize)]
 struct UploadPick {
     token: u32,
@@ -1011,6 +1158,34 @@ async fn fs_upload_pick(app: AppHandle, state: State<'_, AppState>) -> Result<Op
     Ok(Some(UploadPick { token, names }))
 }
 
+/// Files and folders copied in Windows Explorer (or Finder, or a Linux file
+/// manager), read from the clipboard, ready for fs_upload. Like fs_upload_pick,
+/// the window only learns their names, never where they are on this PC.
+/// None when the clipboard holds no files.
+#[tauri::command]
+fn fs_paste_pick(state: State<'_, AppState>) -> Option<PastePick> {
+    let paths: Vec<PathBuf> = with_clipboard(&state, |c| c.get().file_list().ok())?
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect();
+    if paths.is_empty() {
+        return None;
+    }
+    let folders = paths.iter().filter(|p| p.is_dir()).count() as u32;
+    let names = paths.iter().map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned()).collect();
+    let token = state.next_upload.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state.uploads.lock().unwrap().insert(token, paths);
+    Some(PastePick { token, names, folders })
+}
+
+#[derive(Serialize)]
+struct PastePick {
+    token: u32,
+    names: Vec<String>,
+    /// How many of them are folders.
+    folders: u32,
+}
+
 #[derive(Serialize)]
 struct UploadResult {
     uploaded: u32,
@@ -1033,7 +1208,7 @@ async fn fs_upload(
     let sftp = sftp_for(&state, id).await?;
     let mut result = UploadResult { uploaded: 0, skipped: Vec::new() };
     for local in paths {
-        if files::upload(&sftp, &local, &dir, overwrite, progress_sink(&app, id)).await? {
+        if files::upload_any(&sftp, &local, &dir, overwrite, progress_sink(&app, id)).await? {
             result.uploaded += 1;
         } else {
             result.skipped.push(local.file_name().unwrap_or_default().to_string_lossy().into_owned());
@@ -1066,6 +1241,8 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|app| {
             build_window(app, "main", "Central Servers", None)?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || tidy_clips(&handle, false));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1079,6 +1256,7 @@ pub fn run() {
             ssh_disconnect,
             clipboard_read,
             clipboard_write,
+            fs_paste_pick,
             fs_list,
             fs_mkdir,
             fs_rename,
@@ -1087,6 +1265,8 @@ pub fn run() {
             fs_download,
             fs_upload_pick,
             fs_upload,
+            fs_copy,
+            fs_copy_stop,
             fs_search,
             index_skip,
             index_info,
@@ -1096,6 +1276,11 @@ pub fn run() {
             docker_list,
             docker_prune,
             ports_list,
+            logs_read,
+            docker_act,
+            docker_logs,
+            sys_overview,
+            port_reach,
             pane_id,
             secret_saved,
             server_remove,
@@ -1145,6 +1330,7 @@ pub fn run() {
                 for p in panes {
                     close_pane_index(&p);
                 }
+                tidy_clips(app, true);
             }
         });
 }

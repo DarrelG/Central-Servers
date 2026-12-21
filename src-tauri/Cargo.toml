@@ -1,6 +1,6 @@
 [package]
 name = "central-servers"
-version = "1.0.0"
+version = "2.0.0"
 description = "Central terminal and live CPU, RAM and GPU monitor for an Ubuntu server, over SSH"
 authors = ["Darrel"]
 license = "MIT"
@@ -18,7 +18,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs", "io-util"] }
+tokio = { version = "1", features = ["sync", "rt", "macros", "time", "fs", "io-util", "net"] }
 russh = { version = "0.66", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 arboard = { version = "3", default-features = false }
 russh-sftp = "4"
