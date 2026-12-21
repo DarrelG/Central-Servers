@@ -1,6 +1,6 @@
 [package]
 name = "central-servers"
-version = "1.0.0"
+version = "2.0.0"
 description = "Central terminal and live CPU, RAM and GPU monitor for an Ubuntu server, over SSH"
 authors = ["Darrel"]
 license = "MIT"
