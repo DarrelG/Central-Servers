@@ -3,7 +3,7 @@
 //! an SFTP channel.
 
 use crate::stats::{self, BlockReader, StatsView};
-use russh::client::{self, Handle, Msg};
+use russh::client::{self, DisconnectReason, Handle, Msg};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, ChannelWriteHalf, Disconnect};
 use russh_sftp::client::SftpSession;
@@ -39,8 +39,17 @@ pub enum Event {
 pub type Verifier = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// Why the connection ended, filled in by the SSH library when it drops.
+type Why = Arc<std::sync::Mutex<Option<String>>>;
+
+/// How often this app tells the server "still here" when the user is idle.
+/// Without it nothing goes from this PC to the server while the user only
+/// watches, and some servers or networks close a line that looks silent.
+const STILL_HERE_EVERY: Duration = Duration::from_secs(20);
+
 struct Client {
     verify: Verifier,
+    why: Why,
 }
 
 impl client::Handler for Client {
@@ -49,6 +58,26 @@ impl client::Handler for Client {
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         let fp = key.public_key().fingerprint(HashAlg::Sha256).to_string();
         Ok((self.verify)(fp).await)
+    }
+
+    async fn disconnected(&mut self, reason: DisconnectReason<Self::Error>) -> Result<(), Self::Error> {
+        let text = match &reason {
+            DisconnectReason::ReceivedDisconnect(info) if info.message.trim().is_empty() => {
+                "The server ended the connection.".to_string()
+            }
+            DisconnectReason::ReceivedDisconnect(info) => format!("The server ended the connection: {}", info.message.trim()),
+            DisconnectReason::Error(russh::Error::KeepaliveTimeout) => {
+                "The server stopped answering. The network may have dropped.".to_string()
+            }
+            DisconnectReason::Error(e) => format!("Connection lost: {}", friendly(&e.to_string())),
+        };
+        if let Ok(mut w) = self.why.lock() {
+            w.get_or_insert(text);
+        }
+        match reason {
+            DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            DisconnectReason::Error(e) => Err(e),
+        }
     }
 }
 
@@ -61,21 +90,30 @@ pub struct Output {
 }
 
 pub struct SshSession {
-    handle: Handle<Client>,
+    handle: Arc<Handle<Client>>,
     shell: ChannelWriteHalf<Msg>,
     tasks: Vec<JoinHandle<()>>,
     sftp: tokio::sync::Mutex<Option<Arc<SftpSession>>>,
+    /// The server's address as the user typed it (for "can this PC reach a port?").
+    host: String,
 }
 
 impl SshSession {
     pub async fn connect(opts: ConnectOpts, verify: Verifier, events: EventSink) -> Result<Self, String> {
         let config = Arc::new(client::Config {
+            // No idle limit on this side: a session stays open for as long as
+            // the server keeps answering, even if nobody types for days.
+            inactivity_timeout: None,
+            // Only a server that has not answered at all for ~2 minutes is
+            // treated as gone (the network really dropped).
             keepalive_interval: Some(Duration::from_secs(15)),
-            keepalive_max: 3,
+            keepalive_max: 8,
             ..Default::default()
         });
         let addr = (opts.host.as_str(), opts.port);
-        let mut handle = tokio::time::timeout(Duration::from_secs(15), client::connect(config, addr, Client { verify }))
+        let why: Why = Default::default();
+        let client = Client { verify, why: why.clone() };
+        let mut handle = tokio::time::timeout(Duration::from_secs(15), client::connect(config, addr, client))
             .await
             .map_err(|_| "Timed out connecting to the server.".to_string())?
             .map_err(|e| match e {
@@ -98,6 +136,24 @@ impl SshSession {
         if !authed.success() {
             return Err("Wrong username, password or key.".into());
         }
+        let handle = Arc::new(handle);
+
+        // "Still here" signal, sent whether or not the server is talking.
+        // The library's own keepalive only fires when nothing arrives, and the
+        // stats stream arrives every second, so on its own it never fires.
+        let weak = Arc::downgrade(&handle);
+        let still_here = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(STILL_HERE_EVERY);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let Some(h) = weak.upgrade() else { break };
+                if h.is_closed() || h.send_keepalive(true).await.is_err() {
+                    break;
+                }
+            }
+        });
 
         // Interactive shell.
         let shell = handle.channel_open_session().await.map_err(|e| e.to_string())?;
@@ -111,6 +167,7 @@ impl SshSession {
         let ev = events.clone();
         let shell_task = tokio::spawn(async move {
             let mut dec = Utf8Stream::default();
+            let mut code: Option<u32> = None;
             while let Some(msg) = shell_rx.wait().await {
                 match msg {
                     ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
@@ -119,11 +176,15 @@ impl SshSession {
                             ev(Event::Data(s));
                         }
                     }
+                    ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status),
                     ChannelMsg::Eof | ChannelMsg::Close => break,
                     _ => {}
                 }
             }
-            ev(Event::Status { state: "closed", message: "Shell closed".into() });
+            // Give the library a moment to report why the line dropped.
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            let reason = why.lock().ok().and_then(|w| w.clone());
+            ev(Event::Status { state: "closed", message: closed_message(reason, code) });
         });
 
         // Stats stream.
@@ -158,7 +219,7 @@ impl SshSession {
             }
         };
 
-        Ok(Self { handle, shell: shell_tx, tasks: vec![shell_task, stats_task], sftp: Default::default() })
+        Ok(Self { handle, shell: shell_tx, tasks: vec![shell_task, stats_task, still_here], sftp: Default::default(), host: opts.host.clone() })
     }
 
     pub async fn write(&self, data: &[u8]) -> Result<(), String> {
@@ -167,6 +228,15 @@ impl SshSession {
 
     pub async fn resize(&self, cols: u32, rows: u32) -> Result<(), String> {
         self.shell.window_change(cols, rows, 0, 0).await.map_err(|e| e.to_string())
+    }
+
+    /// Whether this PC can open a TCP connection to one port of the server
+    /// (firewalls in between included). Only this server's own address is
+    /// ever tried; nothing is sent once connected.
+    pub async fn reach(&self, port: u16) -> Result<bool, String> {
+        let addr = (self.host.as_str(), port);
+        // Refused, unreachable or no answer within a few seconds: not reachable.
+        Ok(matches!(tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect(addr)).await, Ok(Ok(_))))
     }
 
     /// Runs a command on the server in its own channel, beside the shell.
@@ -223,6 +293,15 @@ impl SshSession {
     }
 }
 
+/// The line shown when the terminal ends, with the real cause when known.
+fn closed_message(reason: Option<String>, code: Option<u32>) -> String {
+    match (reason, code) {
+        (Some(r), _) => format!("Shell closed. {r}"),
+        (None, Some(0)) | (None, None) => "Shell closed".into(),
+        (None, Some(c)) => format!("Shell closed (exit code {c})"),
+    }
+}
+
 fn friendly(msg: &str) -> String {
     let lower = msg.to_lowercase();
     if lower.contains("connection refused") {
@@ -274,7 +353,18 @@ impl Utf8Stream {
 
 #[cfg(test)]
 mod tests {
-    use super::Utf8Stream;
+    use super::{closed_message, Utf8Stream};
+
+    #[test]
+    fn closed_message_says_why() {
+        assert_eq!(closed_message(None, None), "Shell closed");
+        assert_eq!(closed_message(None, Some(0)), "Shell closed");
+        assert_eq!(closed_message(None, Some(130)), "Shell closed (exit code 130)");
+        assert_eq!(
+            closed_message(Some("The server ended the connection.".into()), Some(0)),
+            "Shell closed. The server ended the connection."
+        );
+    }
 
     #[test]
     fn utf8_split_across_chunks() {

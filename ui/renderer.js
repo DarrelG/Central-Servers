@@ -1,5 +1,5 @@
 'use strict';
-/* global Terminal, FitAddon, SerializeAddon, FilesApp, DockerApp, PortsApp, fmt, api */
+/* global Terminal, FitAddon, SerializeAddon, FilesApp, DockerApp, PortsApp, DesktopApp, Prefs, fmt, api */
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,6 +47,11 @@ const sparks = {
   mem: new Spark($('memSpark'), css.getPropertyValue('--mem').trim()),
   gpu: new Spark($('gpuSpark'), css.getPropertyValue('--gpu').trim()),
 };
+const LONG_HISTORY = 600; // one reading a second: ten minutes
+function pushLong(arr, v) {
+  arr.push(v == null ? null : Math.max(0, Math.min(100, v)));
+  if (arr.length > LONG_HISTORY) arr.shift();
+}
 function pushHistory(arr, v) {
   arr.push(v == null ? null : Math.max(0, Math.min(100, v)));
   if (arr.length > HISTORY) arr.shift();
@@ -76,6 +81,8 @@ function createPane(id, profile) {
           <svg viewBox="0 0 16 16"><path d="M1 8.5h12.5c.8 0 1.5-.6 1.5-1.4.3.1.6.4.7.7-.4 3.2-3 5.7-7.2 5.7C4.5 13.5 2 11.8 1 8.5zM2.5 6h2v2h-2zM5 6h2v2H5zM7.5 6h2v2h-2zM5 3.5h2v2H5zM7.5 3.5h2v2h-2zM10 6h2v2h-2z"/></svg>Docker</button>
         <button class="app-tab" data-app="ports" title="Open ports">
           <svg viewBox="0 0 16 16"><path d="M2 3h12v10H2zM5 6h2v4H5zM9 6h2v4H9z" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>Ports</button>
+        <button class="app-tab" data-app="desktop" title="Desktop: every app as an icon">
+          <svg viewBox="0 0 16 16"><path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"/></svg>Desktop</button>
       </span>
       <span class="pane-stats"></span>
       <button class="pane-btn popout"><svg viewBox="0 0 16 16"><path d="M9 2h5v5M14 2 8 8M12 9.5V14H2V4h4.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
@@ -85,14 +92,15 @@ function createPane(id, profile) {
     <div class="pane-term"></div>
     <div class="pane-files" hidden></div>
     <div class="pane-docker" hidden></div>
-    <div class="pane-ports" hidden></div>`;
+    <div class="pane-ports" hidden></div>
+    <div class="pane-desktop" hidden></div>`;
   const q = (sel) => el.querySelector(sel);
   $('grid').appendChild(el);
 
   const term = new Terminal({
     cursorBlink: true,
     fontFamily: '"Cascadia Mono", Consolas, "Courier New", monospace',
-    fontSize: 14,
+    fontSize: Prefs.get().fontSize,
     scrollback: 5000,
     theme: { background: '#0d1117', foreground: '#e6edf3', cursor: '#58a6ff', selectionBackground: '#264f78' },
   });
@@ -108,6 +116,7 @@ function createPane(id, profile) {
     connected: false,
     stats: null,
     history: { cpu: [], mem: [], gpu: [] },
+    long: { cpu: [], mem: [], gpu: [] }, // the last 10 minutes, for the Monitor app
     dot: q('.dot'), title: q('.pane-title'), statsEl: q('.pane-stats'), btnReconnect: q('.reconnect'),
     app: 'term',
   };
@@ -115,21 +124,40 @@ function createPane(id, profile) {
   pane.files = FilesApp(pane, q('.pane-files'));
   pane.docker = DockerApp(pane, q('.pane-docker'));
   pane.ports = PortsApp(pane, q('.pane-ports'));
+  // The Desktop borrows the pane's apps and shows each in its own window.
+  const slots = { term: q('.pane-term'), files: q('.pane-files'), docker: q('.pane-docker'), ports: q('.pane-ports') };
+  pane.desktop = DesktopApp(pane, q('.pane-desktop'), {
+    slot: (app) => slots[app],
+    home: (slot) => { slot.hidden = true; el.appendChild(slot); },
+    start: (app) => {
+      if (app === 'docker') pane.docker.show();
+      else if (app === 'ports') pane.ports.show();
+      else if (app === 'files') { pane.files.place('desk'); pane.files.show(); }
+      else if (app === 'term') { try { fit.fit(); } catch { /* hidden */ } }
+    },
+    stop: (app) => { if (app === 'docker') pane.docker.hide(); else if (app === 'ports') pane.ports.hide(); },
+    focus: (app) => focusApp(app),
+    // Types text into the terminal (a ready-made command); the user presses Enter.
+    type: (text) => { if (pane.connected) term.paste(text); focusApp('term'); },
+  });
 
   // Apps in the title bar: each switches what this pane shows.
   pane.showApp = (app) => {
+    const was = pane.app;
     pane.app = app;
     for (const b of el.querySelectorAll('.app-tab')) b.classList.toggle('active', b.dataset.app === app);
-    q('.pane-term').hidden = app !== 'term';
-    q('.pane-files').hidden = app !== 'files';
-    q('.pane-docker').hidden = app !== 'docker';
-    q('.pane-ports').hidden = app !== 'ports';
+    // Leaving the Desktop: its windows give the apps back to the pane first.
+    if (was === 'desktop' && app !== 'desktop') pane.desktop.leave();
+    for (const [name, slot] of Object.entries(slots)) slot.hidden = app !== name;
+    q('.pane-desktop').hidden = app !== 'desktop';
     // Docker and Ports refresh only while they are on screen.
     if (app === 'docker') pane.docker.show(); else pane.docker.hide();
     if (app === 'ports') pane.ports.show(); else pane.ports.hide();
-    if (app === 'term') { try { fit.fit(); } catch { /* hidden */ } term.focus(); } else if (app === 'files') pane.files.show();
+    if (app === 'term') { try { fit.fit(); } catch { /* hidden */ } term.focus(); } else if (app === 'files') { pane.files.place('tab'); pane.files.show(); }
+    else if (app === 'desktop' && was !== 'desktop') { pane.desktop.enter(); pane.desktop.focus(); }
   };
-  pane.focus = () => (pane.app === 'term' ? term.focus() : pane.app === 'files' ? q('.pane-files .fx-list').focus() : q(`.pane-${pane.app} .dk-body`).focus());
+  const focusApp = (app) => (app === 'term' ? term.focus() : app === 'files' ? q('.pane-files .fx-list').focus() : q(`.pane-${app} .dk-body`).focus());
+  pane.focus = () => (pane.app === 'desktop' ? pane.desktop.focus() : focusApp(pane.app));
   q('.pane-apps').addEventListener('click', (e) => {
     const b = e.target.closest('.app-tab');
     if (b) { e.stopPropagation(); setActive(id); pane.showApp(b.dataset.app); }
@@ -201,6 +229,7 @@ function removePane(pane) {
   const { id } = pane;
   pane.docker.hide();
   pane.ports.hide();
+  pane.desktop.dispose();
   panes.delete(id);
   pane.term.dispose();
   pane.el.remove();
@@ -599,7 +628,11 @@ api.onStats(({ id, stats }) => {
   pushHistory(pane.history.cpu, stats.cpu);
   pushHistory(pane.history.mem, memPctOf(stats));
   if (stats.gpu) pushHistory(pane.history.gpu, stats.gpu.busy);
+  pushLong(pane.long.cpu, stats.cpu);
+  pushLong(pane.long.mem, memPctOf(stats));
+  pushLong(pane.long.gpu, stats.gpu ? stats.gpu.busy : null);
   renderPaneStats(pane);
+  pane.desktop.onStats();
   if (id === activeId) renderSidebar();
 });
 
@@ -611,6 +644,7 @@ api.onStatus(({ id, state, message }) => {
     pane.connected = false;
     setPaneState(pane, state === 'error' ? 'err' : '');
     renderPaneStats(pane);
+    pane.desktop.onStats();
     if (id === activeId) renderSidebar();
     updateTopStatus();
   } else if (state === 'warn') {
@@ -728,6 +762,18 @@ for (const f of ['fHost', 'fPort', 'fUser']) $(f).addEventListener('input', () =
 let savedServers = [];
 const sameLogin = (a, b) => a.host === b.host && (a.port || 22) === (b.port || 22) && a.username === b.username;
 
+// How the Desktop's Servers app is sorted. The list on the right keeps its own order.
+const SERVER_SORT = Object.assign(Sorter('servers', 'added'), {
+  options: [['added', 'Date added'], ['name', 'Name'], ['host', 'Address'], ['open', 'Connected']],
+});
+const openCount = (s) => [...panes.values()].filter((p) => p.connected && sameLogin(p.profile, s)).length;
+const sortedServers = () => SERVER_SORT.order(savedServers, {
+  added: (s) => savedServers.indexOf(s),
+  name: (s) => labelOf(s),
+  host: (s) => `${s.host} ${s.port || 22}`,
+  open: (s) => (openCount(s) ? 0 : 1),
+});
+
 let quickTarget = null; // the saved server being connected from the list
 
 function renderMyServers() {
@@ -770,7 +816,31 @@ function renderMyServers() {
     item.append(go, del);
     box.appendChild(item);
   }
+  document.dispatchEvent(new Event('sc-servers')); // the Servers app on desktops follows
 }
+
+// What the Desktop's Servers app may see and do: the same as the list on the right.
+const desktopHooks = {
+  sorted: () => renderMyServers(),
+  servers: () => sortedServers().map((s) => ({
+    server: s,
+    label: labelOf(s),
+    count: [...panes.values()].filter((p) => p.connected && sameLogin(p.profile, s)).length,
+    stats: ([...panes.values()].find((p) => p.connected && p.stats && sameLogin(p.profile, s)) || {}).stats || null,
+    busy: !!(quickTarget && sameLogin(quickTarget, s)),
+  })),
+  connect: (s, another) => quickConnect(s, another),
+  add: () => openModal(null),
+};
+
+// Settings changed (here or in another window): the terminals follow.
+window.addEventListener('sc-prefs', (e) => {
+  for (const p of panes.values()) {
+    if (p.term.options.fontSize === e.detail.fontSize) continue;
+    p.term.options.fontSize = e.detail.fontSize;
+    try { p.fit.fit(); } catch { /* hidden */ }
+  }
+});
 
 async function removeServer(s, near) {
   const sure = await confirmBox({
@@ -1026,6 +1096,7 @@ $('connectForm').onsubmit = async (e) => {
   pane.files.setIndex(r.index, r.indexCached, r.indexPending);
   pane.stats = null;
   pane.history = { cpu: [], mem: [], gpu: [] };
+  pane.long = { cpu: [], mem: [], gpu: [] };
   if (target) pane.term.write('\r\n\x1b[90m[Reconnected]\x1b[0m\r\n');
   pane.connected = true;
   setPaneState(pane, 'ok');
@@ -1038,6 +1109,8 @@ $('connectForm').onsubmit = async (e) => {
   setActive(id);
   pane.fit.fit();
   api.resize(id, pane.term.cols, pane.term.rows);
+  // Settings may ask for new servers to open on their desktop.
+  if (!target && Prefs.get().startApp === 'desktop') pane.showApp('desktop');
   pane.focus();
 };
 

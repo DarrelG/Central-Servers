@@ -73,6 +73,25 @@ async fn browse_upload_download_rename_delete() {
     files::move_to(&sftp, &sub, "renamed.bin", &dir).await.expect("move back up");
     assert!(files::list(&sftp, &dir).await.unwrap().entries.iter().any(|e| e.name == "renamed.bin" && e.kind == "file"));
 
+    // Copy a whole folder down, as for pasting on this PC.
+    let into = std::env::temp_dir().join(format!("sc-copy-{}", std::process::id()));
+    std::fs::create_dir(&into).unwrap();
+    files::move_to(&sftp, &dir, "renamed.bin", &files::join(&sub, "deeper")).await.expect("move deep");
+    let go = std::sync::atomic::AtomicBool::new(false);
+    let got = files::copy_down(&sftp, &sub, &into, &go, |_| {}).await.expect("copy folder");
+    assert_eq!((got.files, got.skipped, &got.path), (1, 0, &into.join("sub")));
+    assert_eq!(std::fs::read(into.join("sub").join("deeper").join("renamed.bin")).unwrap(), data);
+    // One file; and never over something already there.
+    let one = files::join(&files::join(&sub, "deeper"), "renamed.bin");
+    let got = files::copy_down(&sftp, &one, &into, &go, |_| {}).await.expect("copy file");
+    assert_eq!(std::fs::read(&got.path).unwrap(), data);
+    assert!(files::copy_down(&sftp, &one, &into, &go, |_| {}).await.is_err());
+    assert!(files::copy_down(&sftp, "/", &into, &go, |_| {}).await.is_err());
+    // Stopped by the user.
+    go.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(files::copy_down(&sftp, &sub, &into, &go, |_| {}).await.unwrap_err(), files::STOPPED);
+    std::fs::remove_dir_all(&into).unwrap();
+
     files::delete(&sftp, &home, &dir_name).await.expect("delete folder with contents");
     assert!(!files::list(&sftp, &home).await.unwrap().entries.iter().any(|e| e.name == dir_name));
     s.disconnect().await;

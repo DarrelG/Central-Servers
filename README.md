@@ -14,6 +14,8 @@ with [xterm.js](https://xtermjs.org). The Windows installer is about 2 MB.
 
 For development, you can clone the repository and run this on your terminal
 
+You need to install rust and node for this.
+
 ```bash
 npm install
 npm run dev
