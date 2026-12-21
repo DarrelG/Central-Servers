@@ -25,9 +25,9 @@ For the application, you can download it below
 
 | System | Download |
 | --- | --- |
-| Windows (64-bit) | [Installer](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers_2.0.0_x64-setup.exe) · [MSI](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers_2.0.0_x64_en-US.msi) |
-| macOS (Intel and Apple Silicon) | [DMG](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers_2.0.0_universal.dmg) |
-| Linux | [Ubuntu / Debian (.deb)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers_2.0.0_amd64.deb) · [Fedora / RHEL (.rpm)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers-2.0.0-1.x86_64.rpm) · [Any distro (AppImage)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.0/Central.Servers_2.0.0_amd64.AppImage) |
+| Windows (64-bit) | [Installer](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers_2.0.1_x64-setup.exe) · [MSI](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers_2.0.1_x64_en-US.msi) |
+| macOS (Intel and Apple Silicon) | [DMG](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers_2.0.1_universal.dmg) |
+| Linux | [Ubuntu / Debian (.deb)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers_2.0.1_amd64.deb) · [Fedora / RHEL (.rpm)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers-2.0.1-1.x86_64.rpm) · [Any distro (AppImage)](https://github.com/DarrelG/Central-Servers/releases/download/v2.0.1/Central.Servers_2.0.1_amd64.AppImage) |
 
 [All versions](https://github.com/DarrelG/Central-Servers/releases)
 
